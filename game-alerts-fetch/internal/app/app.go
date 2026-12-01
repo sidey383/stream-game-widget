@@ -10,7 +10,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	httpcomm "github.com/game-alerts/external-trigger/internal/communication/http"
+	"github.com/game-alerts/external-trigger/internal/communication/http/module"
+	"github.com/game-alerts/external-trigger/internal/communication/http/server"
 	"github.com/game-alerts/external-trigger/internal/communication/kafka"
 	"github.com/game-alerts/external-trigger/internal/configuration"
 	"github.com/game-alerts/external-trigger/internal/database"
@@ -19,14 +20,16 @@ import (
 )
 
 // App объединяет все компоненты сервиса.
+//
+// Сервис только производит события: внешние источники приходят к нему по HTTP
+// (вебхук EventSub), а результат уходит в Kafka. Потребителя Kafka здесь нет —
+// его читают модули игры.
 type App struct {
 	log *slog.Logger
 
-	httpServer *httpcomm.Server
-	consumer   *kafka.Consumer
+	httpServer *server.Server
 	producer   *kafka.Producer
 	repo       *database.Repository
-	svc        *service.Service
 }
 
 // New инициализирует все зависимости приложения.
@@ -44,19 +47,35 @@ func New(ctx context.Context) (*App, error) {
 	}
 
 	producer := kafka.NewProducer(cfg.Kafka, log)
-	consumer := kafka.NewConsumer(cfg.Kafka, log)
 
-	svc := service.New(log, repo, producer)
+	// Дальше любая ошибка означает, что соединения уже открыты, а приложение
+	// не поднимется: закрываем их, чтобы не оставить висеть сокеты.
+	closeOpened := func() {
+		if closeErr := producer.Close(); closeErr != nil {
+			log.Error("failed to close kafka producer", slog.Any("error", closeErr))
+		}
+		if closeErr := repo.Close(context.Background()); closeErr != nil {
+			log.Error("failed to close database", slog.Any("error", closeErr))
+		}
+	}
 
-	httpServer := httpcomm.New(cfg.HTTP, log)
+	subscriptionProvider, err := service.NewSubscriptionProvider(log, cfg.Twitch)
+	if err != nil {
+		closeOpened()
+		return nil, fmt.Errorf("init twitch subscription provider: %w", err)
+	}
+
+	moduleClient := module.NewClient(log, cfg.Module, nil)
+	eventBus := service.NewEventBus(log, repo, producer, moduleClient)
+	twitchWebhook := service.NewTwitchWebhookHandler(log, subscriptionProvider, eventBus)
+
+	httpServer := server.New(cfg.HTTP, log, subscriptionProvider, repo, moduleClient, twitchWebhook)
 
 	return &App{
 		log:        log,
 		httpServer: httpServer,
-		consumer:   consumer,
 		producer:   producer,
 		repo:       repo,
-		svc:        svc,
 	}, nil
 }
 
@@ -72,11 +91,9 @@ func (a *App) Run(ctx context.Context) error {
 	})
 
 	g.Go(func() error {
-		return a.consumer.Run(ctx)
-	})
-
-	g.Go(func() error {
 		<-ctx.Done()
+		// Собственный контекст: ctx уже отменён, и остановка по нему
+		// оборвала бы обработку запросов вместо того, чтобы её дождаться.
 		return a.httpServer.Shutdown(context.Background())
 	})
 

@@ -1,0 +1,15 @@
+# Visual Studio
+.vscode
+
+# Local environment
+.env
+
+# JWT keys
+/keys/
+
+# Build artifacts
+*.exe
+/identity-service
+
+# Generated code
+/api/api.gen.go

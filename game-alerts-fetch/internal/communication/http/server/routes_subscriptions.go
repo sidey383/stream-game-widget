@@ -34,7 +34,7 @@ func (s *Server) registerSubscriptionRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "internal-register-streamer-subscriptions",
 		Method:      http.MethodPost,
-		Path:        "/internal/subscriptions/{streamerId}",
+		Path:        internalAPIPrefix + "/subscriptions/{streamerId}",
 		Summary:     "Зарегистрировать стримера (создать EventSub подписки)",
 	}, func(ctx context.Context, input *SubscriptionPathInput) (*SubscriptionActionResponse, error) {
 		if err := s.subscriptionProvider.CreateChannelPointsCustomRewardRedemptionSubscription(ctx, input.StreamerID); err != nil {
@@ -50,7 +50,7 @@ func (s *Server) registerSubscriptionRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "internal-delete-streamer-subscriptions",
 		Method:      http.MethodDelete,
-		Path:        "/internal/subscriptions/{streamerId}",
+		Path:        internalAPIPrefix + "/subscriptions/{streamerId}",
 		Summary:     "Удалить EventSub подписки стримера",
 	}, func(ctx context.Context, input *SubscriptionPathInput) (*SubscriptionActionResponse, error) {
 		if err := s.subscriptionProvider.DeleteChannelPointsCustomRewardRedemptionSubscription(ctx, input.StreamerID); err != nil {
@@ -66,7 +66,7 @@ func (s *Server) registerSubscriptionRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "internal-get-streamer-subscriptions-status",
 		Method:      http.MethodGet,
-		Path:        "/internal/subscriptions/{streamerId}/status",
+		Path:        internalAPIPrefix + "/subscriptions/{streamerId}/status",
 		Summary:     "Получить статус EventSub подписок стримера",
 	}, func(ctx context.Context, input *SubscriptionPathInput) (*SubscriptionStatusResponse, error) {
 		registered, err := s.subscriptionProvider.HasChannelPointsCustomRewardRedemptionSubscription(ctx, input.StreamerID)

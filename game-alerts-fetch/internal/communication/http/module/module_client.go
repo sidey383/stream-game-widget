@@ -11,13 +11,13 @@ import (
 )
 
 type Client struct {
-	log             slog.Logger
+	log             *slog.Logger
 	baseURL         string
 	eventSchemaPath string
 	httpClient      *http.Client
 }
 
-func NewClient(log slog.Logger, cfg configuration.ModuleConfig, httpClient *http.Client) *Client {
+func NewClient(log *slog.Logger, cfg configuration.ModuleConfig, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}

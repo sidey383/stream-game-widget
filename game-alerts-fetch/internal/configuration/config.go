@@ -12,6 +12,24 @@ type Config struct {
 	Database DatabaseConfig `yaml:"database"`
 	Logging  LoggingConfig  `yaml:"logging"`
 	Module   ModuleConfig   `yaml:"module"`
+	Twitch   TwitchConfig   `yaml:"twitch"`
+}
+
+// TwitchConfig — доступ к API Twitch и параметры EventSub-вебхука.
+//
+// WebhookURL — публичный адрес нашего обработчика уведомлений: он уходит в
+// Twitch при создании подписки, поэтому должен быть доступен снаружи и
+// совпадать с путём, на котором сервис слушает.
+//
+// WebhookSecret подписывает уведомления: Twitch считает от него HMAC, а
+// обработчик сверяет подпись. Пустой секрет означал бы, что подделать
+// уведомление о погашении награды может кто угодно, поэтому он обязателен —
+// см. проверку в service.NewSubscriptionProvider.
+type TwitchConfig struct {
+	ClientID      string `yaml:"client_id" env:"TWITCH_CLIENT_ID"`
+	ClientSecret  string `yaml:"client_secret" env:"TWITCH_CLIENT_SECRET"`
+	WebhookURL    string `yaml:"webhook_url" env:"TWITCH_WEBHOOK_URL"`
+	WebhookSecret string `yaml:"webhook_secret" env:"TWITCH_WEBHOOK_SECRET"`
 }
 
 type HTTPConfig struct {

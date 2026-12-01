@@ -87,7 +87,7 @@ func (vp *VariableParams) UnmarshalJSON(data []byte) error {
 }
 
 func unmarshalParam(raw []byte) (Param, error) {
-	// Временная мапа для выделения общих полей
+	// Временное отображение для выделения общих полей
 	var tmp map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &tmp); err != nil {
 		return nil, err

@@ -11,8 +11,8 @@ import (
 
 // GetChannelRewards возвращает список наград за баллы канала Twitch,
 // доступных для использования в качестве источника биндинга.
-func (proider *SubscriptionProvider) GetChannelRewards(ctx context.Context, twitchChannelID string) ([]model.Reward, error) {
-	resp, err := proider.client.GetCustomReward(ctx, &helix.GetCustomRewardParams{
+func (provider *SubscriptionProvider) GetChannelRewards(ctx context.Context, twitchChannelID string) ([]model.Reward, error) {
+	resp, err := provider.client.GetCustomReward(ctx, &helix.GetCustomRewardParams{
 		BroadcasterID: twitchChannelID,
 	})
 	if err != nil {

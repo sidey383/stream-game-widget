@@ -56,7 +56,7 @@ func (s *Server) registerBindingRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-streamer-bindings",
 		Method:      http.MethodGet,
-		Path:        "/streamers/{streamerId}/bindings",
+		Path:        apiPrefix + "/streamers/{streamerId}/bindings",
 		Summary:     "Список биндингов стримера",
 	}, func(ctx context.Context, input *StreamerPathInput) (*BindingListResponse, error) {
 		mappings, err := s.repo.FindTwitchRewardMappingsByChannel(ctx, input.StreamerID)
@@ -81,7 +81,7 @@ func (s *Server) registerBindingRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "create-streamer-binding",
 		Method:      http.MethodPost,
-		Path:        "/streamers/{streamerId}/bindings",
+		Path:        apiPrefix + "/streamers/{streamerId}/bindings",
 		Summary:     "Создать биндинг",
 	}, func(ctx context.Context, input *struct {
 		StreamerPathInput
@@ -114,7 +114,7 @@ func (s *Server) registerBindingRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "update-binding",
 		Method:      http.MethodPatch,
-		Path:        "/bindings/{bindingId}",
+		Path:        apiPrefix + "/bindings/{bindingId}",
 		Summary:     "Отредактировать биндинг",
 	}, func(ctx context.Context, input *struct {
 		BindingPathInput
@@ -156,7 +156,7 @@ func (s *Server) registerBindingRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "delete-binding",
 		Method:      http.MethodDelete,
-		Path:        "/bindings/{bindingId}",
+		Path:        apiPrefix + "/bindings/{bindingId}",
 		Summary:     "Удалить биндинг",
 	}, func(ctx context.Context, input *BindingPathInput) (*struct{}, error) {
 		id, err := bson.ObjectIDFromHex(input.BindingID)
@@ -175,7 +175,7 @@ func (s *Server) registerBindingRoutes() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "list-streamer-channel-rewards",
 		Method:      http.MethodGet,
-		Path:        "/streamers/{streamerId}/rewards",
+		Path:        apiPrefix + "/streamers/{streamerId}/rewards",
 		Summary:     "Список наград канала Twitch стримера",
 	}, func(ctx context.Context, input *StreamerPathInput) (*RewardListResponse, error) {
 		rewards, err := s.subscriptionProvider.GetChannelRewards(ctx, input.StreamerID)

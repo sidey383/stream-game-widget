@@ -11,7 +11,7 @@ import (
 	"github.com/game-alerts/external-trigger/internal/configuration"
 )
 
-// eventTopicPrefix и eventTopicSuffix формируют имя топика module.events.<module>.
+// eventTopicPrefix формирует имя топика module.events.<module>.
 const (
 	eventTopicPrefix = "module.events."
 )

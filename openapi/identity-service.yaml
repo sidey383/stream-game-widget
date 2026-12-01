@@ -1,0 +1,915 @@
+openapi: 3.0.3
+
+info:
+  title: Identity Service
+  description: |
+    Сервис идентификации стримеров. Единственный способ входа — OAuth-поток
+    Twitch: `GET /auth/twitch` уводит пользователя на Twitch, а
+    `GET /auth/twitch/callback` завершает вход. Отдельной регистрации нет —
+    первый вход через Twitch создаёт локальный профиль и привязку к
+    twitch-аккаунту, последующие входы находят существующие.
+
+    Пользователь везде идентифицируется локальным UUID (`user_id`), а не
+    twitch-идентификатором: провайдеров может стать больше одного.
+
+    Права выдаются только через группы: группа — это именованный набор
+    строк-прав, наследования между группами нет, права пользователя это
+    объединение прав всех его групп. Каждый новый пользователь попадает в
+    группу `default`.
+
+    ## Версионирование
+
+    Путь несёт мажорную версию API:
+
+    - `/api/identity/v1/...` — публичный API (браузер, админка);
+    - `/api-internal/identity/v1/...` — межсервисный API.
+
+    Несовместимое изменение вводит `v2` рядом с `v1` — новые пути с новыми
+    `operationId`, — и `v1` живёт, пока от него не отписались все клиенты.
+    Совместимые изменения (новое необязательное поле, новый эндпоинт) идут в
+    текущую версию без её увеличения.
+
+    **Точки входа OAuth (`/auth/twitch`, `/auth/twitch/callback`) версии не
+    имеют** и никогда не получат. `/auth/twitch/callback` прописан как Redirect
+    URL в консоли разработчика Twitch: смена версии означала бы смену
+    зарегистрированного URL, то есть внешнее согласование ради внутреннего
+    изменения контракта. Оба эндпоинта к тому же ничего не принимают и не
+    возвращают в теле — версионировать там нечего, они отвечают редиректом.
+
+    Вне версионирования также `/health` и `/metrics`: это эксплуатационные
+    пробы, а не часть контракта.
+  version: 1.1.0
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: auth
+    description: Вход через Twitch и жизненный цикл сессии.
+  - name: internal
+    description: |
+      Служебные эндпоинты для других сервисов платформы. Требуют
+      `X-Internal-Token` и рассчитаны на закрытый периметр.
+  - name: admin
+    description: |
+      Управление группами и правами из админки. Требуют Bearer-токен
+      пользователя с правом `identity.admin`.
+
+paths:
+  /auth/twitch:
+    get:
+      operationId: StartTwitchLogin
+      tags: [auth]
+      summary: Начать вход через Twitch
+      description: |
+        Создаёт одноразовый `state`, сохраняет его и отвечает редиректом на
+        страницу авторизации Twitch. Ничего не возвращает в теле — это точка
+        входа для браузера пользователя, а не для API-клиента.
+      parameters:
+        - name: return_to
+          in: query
+          required: false
+          description: |
+            Путь на фронтенде, куда вернуть пользователя после успешного
+            входа. Только путь, начинающийся с `/` — абсолютные URL
+            отклоняются, иначе эндпоинт превратился бы в open redirect,
+            уводящий выданные токены на чужой домен.
+          schema:
+            type: string
+            example: /dashboard
+      responses:
+        '302':
+          description: Редирект на страницу авторизации Twitch.
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/twitch/callback:
+    get:
+      operationId: CompleteTwitchLogin
+      tags: [auth]
+      summary: Завершить вход через Twitch
+      description: |
+        Точка возврата Twitch. Проверяет и гасит `state`, меняет `code` на
+        токены Twitch, находит или создаёт локальный профиль вместе с
+        привязкой, выпускает пару access/refresh и редиректит пользователя на
+        фронтенд.
+
+        Токены передаются во фрагменте URL (`#access_token=...`), а не в
+        query: фрагмент не уходит на сервер и не оседает в логах прокси и
+        access-логах фронтенда. Ошибки передаются туда же — `#error=...`.
+      parameters:
+        - name: code
+          in: query
+          required: false
+          description: Код авторизации Twitch. Отсутствует, если пользователь отказал в доступе.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          description: Значение `state`, выданное `GET /auth/twitch`.
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          description: Код ошибки Twitch, если пользователь отказал в доступе.
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Редирект на фронтенд с токенами или с ошибкой во фрагменте URL.
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/auth/refresh:
+    post:
+      operationId: Refresh
+      tags: [auth]
+      summary: Обменять refresh-токен на новый access-токен
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Новый access-токен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Refresh-токен неизвестен, отозван или истёк.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/auth/logout:
+    post:
+      operationId: Logout
+      tags: [auth]
+      summary: Отозвать refresh-токен
+      description: |
+        Отзывает переданный refresh-токен. Отвечает `200` и на неизвестный
+        токен: результат для вызывающего одинаков — сессии больше нет.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '200':
+          description: Токен отозван.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/auth/me:
+    get:
+      operationId: Me
+      tags: [auth]
+      summary: Профиль текущего пользователя
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Профиль и список привязанных аккаунтов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/users/{userId}:
+    get:
+      operationId: GetUser
+      tags: [internal]
+      summary: Получить профиль по UUID
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Профиль пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/identities/twitch/{twitchUserId}:
+    get:
+      operationId: ResolveTwitchIdentity
+      tags: [internal]
+      summary: Найти пользователя по идентификатору Twitch
+      description: |
+        Обратное разрешение для сервисов, которые получают события Twitch с
+        идентификатором канала и должны понять, какому нашему пользователю
+        они принадлежат.
+      security:
+        - internalToken: []
+      parameters:
+        - name: twitchUserId
+          in: path
+          required: true
+          description: Числовой идентификатор пользователя Twitch (`broadcaster_user_id` в EventSub).
+          schema:
+            type: string
+            example: '123456789'
+      responses:
+        '200':
+          description: Привязка найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwitchIdentity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # ─── Управление доступами ───────────────────────────────────────────────
+  #
+  # Один и тот же набор операций живёт под двумя префиксами с одинаковыми
+  # схемами тел и ответов, но разной авторизацией: /admin/* принимает только
+  # Bearer-токен пользователя с правом identity.admin, /internal/* — только
+  # X-Internal-Token. Раздельно, а не одним эндпоинтом с двумя вариантами
+  # проверки: у каждого пути ровно одна схема, что видно и в контракте, и в
+  # политике роутера, а /internal/* можно вдобавок закрыть на периметре, не
+  # отрезав админку.
+
+  /api/identity/v1/admin/groups:
+    get:
+      operationId: AdminListGroups
+      tags: [admin]
+      summary: Список групп с их правами
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Все существующие группы.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    post:
+      operationId: AdminCreateGroup
+      tags: [admin]
+      summary: Создать группу
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/CreateGroup'
+      responses:
+        '201':
+          $ref: '#/components/responses/GroupCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/admin/groups/{groupName}:
+    delete:
+      operationId: AdminDeleteGroup
+      tags: [admin]
+      summary: Удалить группу
+      description: |
+        Удаляет группу вместе с её правами и членством пользователей в ней.
+        Группу `default` удалить нельзя — в неё зачисляется каждый новый
+        пользователь, и без неё сломалась бы регистрация.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GroupName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Deleted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/admin/groups/{groupName}/permissions:
+    put:
+      operationId: AdminSetGroupPermissions
+      tags: [admin]
+      summary: Заменить набор прав группы
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GroupName'
+      requestBody:
+        $ref: '#/components/requestBodies/SetPermissions'
+      responses:
+        '200':
+          $ref: '#/components/responses/GroupItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/admin/users/{userId}/permissions:
+    get:
+      operationId: AdminGetUserAccess
+      tags: [admin]
+      summary: Группы и действующие права пользователя
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          $ref: '#/components/responses/UserAccessResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/identity/v1/admin/users/{userId}/groups:
+    put:
+      operationId: AdminSetUserGroups
+      tags: [admin]
+      summary: Заменить набор групп пользователя
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        $ref: '#/components/requestBodies/SetGroups'
+      responses:
+        '200':
+          $ref: '#/components/responses/UserAccessResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/groups:
+    get:
+      operationId: ListGroups
+      tags: [internal]
+      summary: Список групп с их правами
+      security:
+        - internalToken: []
+      responses:
+        '200':
+          description: Все существующие группы.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    post:
+      operationId: CreateGroup
+      tags: [internal]
+      summary: Создать группу
+      security:
+        - internalToken: []
+      requestBody:
+        $ref: '#/components/requestBodies/CreateGroup'
+      responses:
+        '201':
+          $ref: '#/components/responses/GroupCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/groups/{groupName}:
+    delete:
+      operationId: DeleteGroup
+      tags: [internal]
+      summary: Удалить группу
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/GroupName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Deleted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/groups/{groupName}/permissions:
+    put:
+      operationId: SetGroupPermissions
+      tags: [internal]
+      summary: Заменить набор прав группы
+      description: |
+        Этим вызовом бутстрапится первый администратор: внутренний токен не
+        зависит от прав, поэтому им можно выдать `identity.admin` до того, как
+        он у кого-либо появился.
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/GroupName'
+      requestBody:
+        $ref: '#/components/requestBodies/SetPermissions'
+      responses:
+        '200':
+          $ref: '#/components/responses/GroupItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/users/{userId}/permissions:
+    get:
+      operationId: GetUserAccess
+      tags: [internal]
+      summary: Группы и действующие права пользователя
+      description: |
+        Возвращает актуальное состояние из базы. Сервисам, которые уже
+        получили Bearer-токен пользователя, этот вызов не нужен — права лежат
+        в самом токене в клейме `perms`; эндпоинт нужен там, где важна
+        свежесть, а не скорость.
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          $ref: '#/components/responses/UserAccessResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/users/{userId}/groups:
+    put:
+      operationId: SetUserGroups
+      tags: [internal]
+      summary: Заменить набор групп пользователя
+      description: |
+        Новые права начинают действовать сразу для этого сервиса, а для
+        остальных — со следующего обновления access-токена
+        (`POST /api/identity/v1/auth/refresh`), потому что права зашиты в токен.
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        $ref: '#/components/requestBodies/SetGroups'
+      responses:
+        '200':
+          $ref: '#/components/responses/UserAccessResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api-internal/identity/v1/users/{userId}/twitch/token:
+    get:
+      operationId: GetTwitchAccessToken
+      tags: [internal]
+      summary: Получить действующий access-токен Twitch пользователя
+      description: |
+        Возвращает user-scoped токен Twitch, обновляя его через
+        refresh-токен, если срок вот-вот истечёт. Логика обновления живёт
+        только здесь: сервисы-потребители не хранят токены Twitch и не
+        обновляют их сами, иначе параллельные обновления гасили бы друг
+        друга.
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Действующий токен Twitch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwitchToken'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            Refresh-токен Twitch больше не действует (пользователь отозвал
+            доступ или сменил пароль). Нужен повторный вход через
+            `GET /auth/twitch`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    internalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: Локальный UUID пользователя.
+      schema:
+        type: string
+        format: uuid
+    GroupName:
+      name: groupName
+      in: path
+      required: true
+      description: Имя группы.
+      schema:
+        type: string
+        example: streamer
+
+  requestBodies:
+    CreateGroup:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/CreateGroupRequest'
+    SetPermissions:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PermissionsRequest'
+    SetGroups:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GroupsRequest'
+
+  responses:
+    GroupItem:
+      description: Группа с её правами.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Group'
+    GroupCreated:
+      description: Группа создана (без прав — их задают отдельным запросом).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Group'
+    UserAccessResult:
+      description: Группы и действующие права пользователя.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UserAccess'
+    Deleted:
+      description: Удалено.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StatusResponse'
+    Conflict:
+      description: |
+        Состояние не позволяет выполнить операцию: группа уже существует либо
+        это защищённая группа `default`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadRequest:
+      description: Некорректный запрос.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Запрос не аутентифицирован.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Запрос аутентифицирован, но прав недостаточно.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Ресурс не найден.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Внутренняя ошибка сервиса.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: invalid request body
+
+    StatusResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+
+    LogoutRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+
+    AccessToken:
+      type: object
+      required: [access_token, expires_in]
+      properties:
+        access_token:
+          type: string
+        expires_in:
+          type: integer
+          description: Время жизни access-токена в секундах.
+          example: 900
+
+    User:
+      type: object
+      required: [id, display_name, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+          example: sidey383
+        created_at:
+          type: string
+          format: date-time
+
+    IdentityInfo:
+      type: object
+      required: [provider, provider_login, linked_at]
+      properties:
+        provider:
+          type: string
+          enum: [twitch]
+        provider_login:
+          type: string
+          description: Логин аккаунта у провайдера на момент последнего входа.
+          example: sidey383
+        linked_at:
+          type: string
+          format: date-time
+
+    Me:
+      type: object
+      required: [id, display_name, created_at, identities, groups, permissions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/IdentityInfo'
+        groups:
+          type: array
+          items:
+            type: string
+          example: [default]
+        permissions:
+          description: Объединение прав всех групп пользователя.
+          type: array
+          items:
+            type: string
+          example: [widgets.manage]
+
+    Group:
+      type: object
+      required: [name, description, permissions, created_at]
+      properties:
+        name:
+          type: string
+          example: streamer
+        description:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+          example: [widgets.manage, alerts.configure]
+        created_at:
+          type: string
+          format: date-time
+
+    CreateGroupRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          description: |
+            Строчные латинские буквы, цифры, `.`, `_` и `-`, до 64 символов —
+            имя попадает в URL.
+          type: string
+          example: streamer
+        description:
+          type: string
+
+    PermissionsRequest:
+      type: object
+      required: [permissions]
+      properties:
+        permissions:
+          description: Новый набор прав целиком. Дубликаты схлопываются.
+          type: array
+          items:
+            type: string
+          example: [widgets.manage]
+
+    GroupsRequest:
+      type: object
+      required: [groups]
+      properties:
+        groups:
+          description: Новый набор групп целиком. Все они должны существовать.
+          type: array
+          items:
+            type: string
+          example: [default, streamer]
+
+    UserAccess:
+      type: object
+      required: [user_id, groups, permissions]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        groups:
+          type: array
+          items:
+            type: string
+        permissions:
+          description: Объединение прав всех групп пользователя.
+          type: array
+          items:
+            type: string
+
+    TwitchIdentity:
+      type: object
+      required: [user_id, twitch_user_id, twitch_login, linked_at]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        twitch_user_id:
+          type: string
+          example: '123456789'
+        twitch_login:
+          type: string
+          example: sidey383
+        linked_at:
+          type: string
+          format: date-time
+
+    TwitchToken:
+      type: object
+      required: [access_token, expires_at, scopes]
+      properties:
+        access_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        scopes:
+          type: array
+          items:
+            type: string
+          example: [channel:read:redemptions]

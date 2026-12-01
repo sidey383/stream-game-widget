@@ -1,0 +1,64 @@
+@startuml services
+!pragma layout elk
+title Twitch Overlay Platform: сервисы и связи
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontName sans
+
+actor "Стример" as streamer
+actor "Зритель" as viewer
+
+component "Twitch\nOAuth, Helix API, EventSub" as twitch #EEEEEE
+component "Donation Alerts" as da #EEEEEE
+
+package "Платформа" {
+  component "Frontend (SPA)\nлендинг, /dashboard, /overlay" as frontend #F5F5F5
+  component "Identity\nOAuth, JWT, группы, токены Twitch" as identity #D5F0D5
+  component "External Trigger\nбиндинги, EventSub, публикация событий" as et #FFF2CC
+  component "Module Display\nлогика Gacha, Event Schema, Admin API" as md #F5F5F5
+  component "WebSocket-серверы\n(N инстансов)" as ws #F5F5F5
+
+  database "PostgreSQL" as pg
+  database "MongoDB" as mongo
+  database "БД модуля" as mdb
+  queue "Kafka\nmodule.events.<module>" as kafka
+  queue "RabbitMQ\noverlay.events (topic)" as rmq
+}
+
+component "OBS Browser Source\n(открывает /overlay/...)" as obs #F5F5F5
+
+streamer --> frontend
+viewer --> twitch : тратит награду
+
+frontend --> identity : OAuth redirect,\nrefresh, me
+frontend --> et : биндинги, награды\n(JWT, план)
+frontend --> md : схема, конфиг,\nкарточки (JWT)
+
+identity --> twitch : вход, обновление токенов
+identity --> pg
+
+twitch --> et : POST /twitch/eventsub\n(webhook)
+et --> twitch : подписки, награды
+et --> mongo : биндинги
+et --> md : GET /event-schema
+et ..> identity : токен Twitch\n(запланировано)
+et --> kafka : publish
+
+kafka --> md : consume
+md --> identity : Internal API
+md --> mdb
+md --> rmq : publish\noverlay.{module}.{instanceId}
+rmq --> ws : bind по routing key
+ws --> obs : WebSocket
+
+da ..> et : план: WebSocket на стримера
+
+legend right
+  |= Цвет |= Статус |
+  | <#D5F0D5> | реализован |
+  | <#FFF2CC> | частично |
+  | <#F5F5F5> | не начат / проект |
+  Пунктир: запланированная связь
+endlegend
+@enduml
